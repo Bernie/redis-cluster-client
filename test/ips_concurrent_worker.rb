@@ -15,7 +15,7 @@ module IpsConcurrentWorker
     none = make_worker(:none)
 
     [0.0, 0.001, 0.003].each do |duration|
-      print_letter('concurrent worker', "sleep: #{duration}")
+      print_letter('Concurrent Worker', "sleep: #{duration}")
       bench(duration, ondemand: on_demand, pooled: pooled, none: none)
     end
   end
@@ -36,8 +36,8 @@ module IpsConcurrentWorker
       x.time = 5
       x.warmup = 1
 
-      kwargs.each do |key, worker|
-        x.report("model: #{key}") do
+      kwargs.each do |sbj, worker|
+        x.report(sbj) do
           group = worker.new_group(size: TASK_SIZE)
 
           TASK_SIZE.times do |i|

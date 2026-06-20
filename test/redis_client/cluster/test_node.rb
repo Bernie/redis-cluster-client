@@ -27,8 +27,8 @@ class RedisClient
       MAX_STARTUP_SAMPLE = Integer(ENV.fetch('REDIS_CLIENT_MAX_STARTUP_SAMPLE', 3))
 
       def setup
-        @test_node = make_node.tap(&:reload!)
-        @test_node_with_scale_read = make_node(replica: true).tap(&:reload!)
+        @test_node = make_node.tap(&:try_reload!)
+        @test_node_with_scale_read = make_node(replica: true).tap(&:try_reload!)
         @test_node_info_list = @test_node.instance_variable_get(:@node_info)
       end
 
@@ -304,15 +304,15 @@ class RedisClient
         ]
 
         want = [
-          { id: '00c0d00f2a5eda22b2c8a8929ba27b454c4400fb', node_key: '10.10.1.6:6379', role: 'master', primary_id: nil,
+          { id: '00c0d00f2a5eda22b2c8a8929ba27b454c4400fb', node_key: '10.10.1.6:6379', role: 'master', primary_id: '',
             ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [[0, 5460]] },
           { id: 'b60c0672f257c01d76f27eacded14b6e6f4f990e', node_key: '10.10.1.5:6379', role: 'slave', primary_id: '00c0d00f2a5eda22b2c8a8929ba27b454c4400fb',
             ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [] },
-          { id: '712b9a6656b38a5e002244903853fccb4d1eef4b', node_key: '10.10.1.4:6379', role: 'master', primary_id: nil,
+          { id: '712b9a6656b38a5e002244903853fccb4d1eef4b', node_key: '10.10.1.4:6379', role: 'master', primary_id: '',
             ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [[5461, 10_922]] },
           { id: '7038691c545e7caa9147030ecfb4acf1eaad0552', node_key: '10.10.1.7:6379', role: 'slave', primary_id: '712b9a6656b38a5e002244903853fccb4d1eef4b',
             ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [] },
-          { id: 'ba85d0807043bb40f72bb4e1e8352b029c6e0082', node_key: '10.10.1.8:6379', role: 'master', primary_id: nil,
+          { id: 'ba85d0807043bb40f72bb4e1e8352b029c6e0082', node_key: '10.10.1.8:6379', role: 'master', primary_id: '',
             ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [[10_923, 16_383]] },
           { id: 'f2f36b472b187c577ccd93dd296e9045f473ae7a', node_key: '10.10.1.3:6379', role: 'slave', primary_id: 'ba85d0807043bb40f72bb4e1e8352b029c6e0082',
             ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [] }
@@ -323,7 +323,7 @@ class RedisClient
         assert_equal(want.sort_by { |e| e.fetch(:id) }, got.sort_by(&:id).map(&:to_h))
       end
 
-      def test_parse_cluster_shards_reply
+      def test_parse_cluster_shards_reply_on_resp3
         reply = [
           {
             'slots' => [5461, 10_922],
@@ -397,15 +397,15 @@ class RedisClient
         ]
 
         want = [
-          { id: '00c0d00f2a5eda22b2c8a8929ba27b454c4400fb', node_key: '10.10.1.6:6379', role: 'master', primary_id: nil,
+          { id: '00c0d00f2a5eda22b2c8a8929ba27b454c4400fb', node_key: '10.10.1.6:6379', role: 'master', primary_id: '',
             ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [[0, 5460]] },
           { id: 'b60c0672f257c01d76f27eacded14b6e6f4f990e', node_key: '10.10.1.5:6379', role: 'slave', primary_id: '00c0d00f2a5eda22b2c8a8929ba27b454c4400fb',
             ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [] },
-          { id: '712b9a6656b38a5e002244903853fccb4d1eef4b', node_key: '10.10.1.4:6379', role: 'master', primary_id: nil,
+          { id: '712b9a6656b38a5e002244903853fccb4d1eef4b', node_key: '10.10.1.4:6379', role: 'master', primary_id: '',
             ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [[5461, 10_922]] },
           { id: '7038691c545e7caa9147030ecfb4acf1eaad0552', node_key: '10.10.1.7:6379', role: 'slave', primary_id: '712b9a6656b38a5e002244903853fccb4d1eef4b',
             ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [] },
-          { id: 'ba85d0807043bb40f72bb4e1e8352b029c6e0082', node_key: '10.10.1.8:6379', role: 'master', primary_id: nil,
+          { id: 'ba85d0807043bb40f72bb4e1e8352b029c6e0082', node_key: '10.10.1.8:6379', role: 'master', primary_id: '',
             ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [[10_923, 16_383]] },
           { id: 'f2f36b472b187c577ccd93dd296e9045f473ae7a', node_key: '10.10.1.3:6379', role: 'slave', primary_id: 'ba85d0807043bb40f72bb4e1e8352b029c6e0082',
             ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [] }
@@ -414,6 +414,182 @@ class RedisClient
         got = @test_node.send(:parse_cluster_shards_reply, reply)
 
         assert_equal(want.sort_by { |e| e.fetch(:id) }, got.sort_by(&:id).map(&:to_h))
+      end
+
+      def test_parse_cluster_shards_reply_on_resp2
+        reply = [
+          [
+            'slots', [10_923, 16_383],
+            'nodes', [
+              [
+                'id', '90e1b98ef2ef598fa5a19966b345d4dfe7fe719d',
+                'port', 16_382,
+                'ip', '127.0.0.1',
+                'endpoint', '127.0.0.1',
+                'role', 'master',
+                'replication-offset', 642_515,
+                'health', 'online'
+              ],
+              [
+                'id', '845d5784e64ab4576da6e7b35dc02b64b6c10af5',
+                'port', 16_385,
+                'ip', '127.0.0.1',
+                'endpoint', '127.0.0.1',
+                'role', 'replica',
+                'replication-offset', 642_515,
+                'health', 'online'
+              ]
+            ]
+          ],
+          [
+            'slots', [5461, 10_922],
+            'nodes', [
+              [
+                'id', 'd7d3328d5205a477337f1fdfaadcd2dacd8aecda',
+                'port', 16_381,
+                'ip', '127.0.0.1',
+                'endpoint', '127.0.0.1',
+                'role', 'master',
+                'replication-offset', 642_515,
+                'health', 'online'
+              ],
+              [
+                'id', 'beeb7f1c33cde531e290c32c830f2401ab1b8dea',
+                'port', 16_384,
+                'ip', '127.0.0.1',
+                'endpoint', '127.0.0.1',
+                'role', 'replica',
+                'replication-offset', 642_515,
+                'health', 'online'
+              ]
+            ]
+          ],
+          [
+            'slots', [0, 5460],
+            'nodes', [
+              [
+                'id', 'ea3e0173888ef6d7d7bc488f5ceccc2a146bd898',
+                'port', 16_380,
+                'ip', '127.0.0.1',
+                'endpoint', '127.0.0.1',
+                'role', 'master',
+                'replication-offset', 642_515,
+                'health', 'online'
+              ],
+              [
+                'id', '57b349e52d741ebebb12933fc081c45cbe1ea85a',
+                'port', 16_383,
+                'ip', '127.0.0.1',
+                'endpoint', '127.0.0.1',
+                'role', 'replica',
+                'replication-offset', 642_515,
+                'health', 'online'
+              ]
+            ]
+          ]
+        ]
+
+        want = [
+          { id: 'ea3e0173888ef6d7d7bc488f5ceccc2a146bd898', node_key: '127.0.0.1:16380', role: 'master', primary_id: '',
+            ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [[0, 5460]] },
+          { id: '57b349e52d741ebebb12933fc081c45cbe1ea85a', node_key: '127.0.0.1:16383', role: 'slave', primary_id: 'ea3e0173888ef6d7d7bc488f5ceccc2a146bd898',
+            ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [] },
+          { id: 'd7d3328d5205a477337f1fdfaadcd2dacd8aecda', node_key: '127.0.0.1:16381', role: 'master', primary_id: '',
+            ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [[5461, 10_922]] },
+          { id: 'beeb7f1c33cde531e290c32c830f2401ab1b8dea', node_key: '127.0.0.1:16384', role: 'slave', primary_id: 'd7d3328d5205a477337f1fdfaadcd2dacd8aecda',
+            ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [] },
+          { id: '90e1b98ef2ef598fa5a19966b345d4dfe7fe719d', node_key: '127.0.0.1:16382', role: 'master', primary_id: '',
+            ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [[10_923, 16_383]] },
+          { id: '845d5784e64ab4576da6e7b35dc02b64b6c10af5', node_key: '127.0.0.1:16385', role: 'slave', primary_id: '90e1b98ef2ef598fa5a19966b345d4dfe7fe719d',
+            ping_sent: nil, pong_recv: nil, config_epoch: nil, link_state: nil, slots: [] }
+        ]
+
+        got = @test_node.send(:parse_cluster_shards_reply, reply)
+
+        assert_equal(want.sort_by { |e| e.fetch(:id) }, got.sort_by(&:id).map(&:to_h))
+      end
+
+      def test_parse_cluster_shards_reply_prefers_endpoint_over_ip
+        # AWS ElastiCache Serverless reports `127.0.0.1` in `ip` and the real
+        # FQDN in `endpoint`/`hostname`. The parser must build node_keys from
+        # `endpoint` so the resulting topology is reachable.
+        reply = [
+          {
+            'slots' => [0, 16_383],
+            'nodes' => [
+              {
+                'id' => '378a36b26f92565b8839570562532b0800000000',
+                'tls-port' => 6379,
+                'ip' => '127.0.0.1',
+                'endpoint' => 'cache.example.com',
+                'hostname' => 'cache.example.com',
+                'role' => 'master',
+                'replication-offset' => 0,
+                'health' => 'online'
+              },
+              {
+                'id' => '8bbdfb0ec88b53eabcecf25ccb2e16b000000000',
+                'tls-port' => 6380,
+                'ip' => '127.0.0.1',
+                'endpoint' => 'cache.example.com',
+                'hostname' => 'cache.example.com',
+                'role' => 'replica',
+                'replication-offset' => 0,
+                'health' => 'online'
+              }
+            ]
+          }
+        ]
+
+        got = @test_node.send(:parse_cluster_shards_reply, reply)
+
+        assert_equal(%w[cache.example.com:6379 cache.example.com:6380], got.map(&:node_key).sort)
+      end
+
+      def test_parse_cluster_shards_reply_falls_back_to_hostname_when_endpoint_unknown
+        reply = [
+          {
+            'slots' => [0, 16_383],
+            'nodes' => [
+              {
+                'id' => '378a36b26f92565b8839570562532b0800000000',
+                'port' => 6379,
+                'ip' => '10.0.0.1',
+                'endpoint' => '?',
+                'hostname' => 'node.example.com',
+                'role' => 'master',
+                'replication-offset' => 0,
+                'health' => 'online'
+              }
+            ]
+          }
+        ]
+
+        got = @test_node.send(:parse_cluster_shards_reply, reply)
+
+        assert_equal(['node.example.com:6379'], got.map(&:node_key))
+      end
+
+      def test_parse_cluster_shards_reply_falls_back_to_ip_when_no_endpoint_or_hostname
+        reply = [
+          {
+            'slots' => [0, 16_383],
+            'nodes' => [
+              {
+                'id' => '378a36b26f92565b8839570562532b0800000000',
+                'port' => 6379,
+                'ip' => '10.0.0.1',
+                'role' => 'master',
+                'replication-offset' => 0,
+                'health' => 'online'
+              }
+            ]
+          }
+        ]
+
+        got = @test_node.send(:parse_cluster_shards_reply, reply)
+
+        assert_equal(['10.0.0.1:6379'], got.map(&:node_key))
       end
 
       def test_inspect
@@ -735,10 +911,11 @@ class RedisClient
         test_node = make_node(replica: true, capture_buffer: capture_buffer)
 
         capture_buffer.clear
-        test_node.reload!
+        test_node.try_reload!
 
         # It should have reloaded by calling CLUSTER NODES on three of the startup nodes
-        cluster_node_cmds = capture_buffer.to_a.select { |c| c.command == %w[cluster nodes] }
+        subcmd = TEST_REDIS_MAJOR_VERSION >= 7 ? 'shards' : 'nodes'
+        cluster_node_cmds = capture_buffer.to_a.select { |c| c.command == ['cluster', subcmd] }
         assert_equal MAX_STARTUP_SAMPLE, cluster_node_cmds.size
 
         # It should have connected to all of the clients.
@@ -746,7 +923,7 @@ class RedisClient
 
         # If we reload again, it should NOT change the redis client instances we have.
         original_client_ids = test_node.to_a.map(&:object_id).to_set
-        test_node.reload!
+        test_node.try_reload!
         new_client_ids = test_node.to_a.map(&:object_id).to_set
         assert_equal original_client_ids, new_client_ids
       end
@@ -761,15 +938,16 @@ class RedisClient
           capture_buffer: capture_buffer
         )
 
-        test_node.reload!
+        test_node.try_reload!
         # After reloading the first time, our Node object knows about all hosts, despite only starting with one:
         assert_equal TEST_NUMBER_OF_NODES, test_node.to_a.size
 
         # When we reload, it will only call CLUSTER NODES against a single node, the bootstrap node.
         capture_buffer.clear
-        test_node.reload!
+        test_node.send(:bypass_reload!)
 
-        cluster_node_cmds = capture_buffer.to_a.select { |c| c.command == %w[cluster nodes] }
+        subcmd = TEST_REDIS_MAJOR_VERSION >= 7 ? 'shards' : 'nodes'
+        cluster_node_cmds = capture_buffer.to_a.select { |c| c.command == ['cluster', subcmd] }
         assert_equal 1, cluster_node_cmds.size
         assert_equal bootstrap_node, cluster_node_cmds.first.server_url
       end
@@ -779,10 +957,11 @@ class RedisClient
         test_node = make_node(replica: true, capture_buffer: capture_buffer, max_startup_sample: 1)
 
         capture_buffer.clear
-        test_node.reload!
+        test_node.try_reload!
 
         # It should have reloaded by calling CLUSTER NODES on one of the startup nodes
-        cluster_node_cmds = capture_buffer.to_a.select { |c| c.command == %w[cluster nodes] }
+        subcmd = TEST_REDIS_MAJOR_VERSION >= 7 ? 'shards' : 'nodes'
+        cluster_node_cmds = capture_buffer.to_a.select { |c| c.command == ['cluster', subcmd] }
         assert_equal 1, cluster_node_cmds.size
 
         # It should have connected to all of the clients.
@@ -790,7 +969,7 @@ class RedisClient
 
         # If we reload again, it should NOT change the redis client instances we have.
         original_client_ids = test_node.to_a.map(&:object_id).to_set
-        test_node.reload!
+        test_node.try_reload!
         new_client_ids = test_node.to_a.map(&:object_id).to_set
         assert_equal original_client_ids, new_client_ids
       end
@@ -799,24 +978,33 @@ class RedisClient
         capture_buffer = ::Middlewares::CommandCapture::CommandBuffer.new
         test_node = make_node(replica: true, pool: { size: 2 }, capture_buffer: capture_buffer)
 
-        # Simulate refetch_node_info_list taking a long time
-        test_node.singleton_class.prepend(Module.new do
-          def refetch_node_info_list(...)
-            r = super
-            sleep 2
-            r
-          end
-        end)
-
         capture_buffer.clear
-        t1 = Thread.new { test_node.reload! }
-        t2 = Thread.new { test_node.reload! }
+        t1 = Thread.new { test_node.try_reload! }
+        t2 = Thread.new { test_node.try_reload! }
         [t1, t2].each(&:join)
 
         # We should only have reloaded once, which is to say, we only called CLUSTER NODES command MAX_STARTUP_SAMPLE
         # times
-        cluster_node_cmds = capture_buffer.to_a.select { |c| c.command == %w[cluster nodes] }
+        subcmd = TEST_REDIS_MAJOR_VERSION >= 7 ? 'shards' : 'nodes'
+        cluster_node_cmds = capture_buffer.to_a.select { |c| c.command == ['cluster', subcmd] }
         assert_equal MAX_STARTUP_SAMPLE, cluster_node_cmds.size
+      end
+
+      def test_with_reload_jitter_throttles_after_failure
+        @test_node.instance_variable_set(:@next_reload_time, nil)
+
+        assert_raises(StandardError) do
+          @test_node.send(:with_reload_jitter) { raise StandardError, 'fail' }
+        end
+
+        next_reload_time = @test_node.instance_variable_get(:@next_reload_time)
+        refute_nil(next_reload_time, 'next_reload_time should be set after a failed yield')
+        assert_operator(next_reload_time, :>, @test_node.send(:obtain_current_time),
+                        'next_reload_time should be in the future')
+
+        yielded = false
+        @test_node.send(:with_reload_jitter) { yielded = true }
+        refute(yielded, 'block should not be yielded while throttled after a failure')
       end
     end
     # rubocop:enable Metrics/ClassLength

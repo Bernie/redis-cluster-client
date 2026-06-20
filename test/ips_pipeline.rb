@@ -3,6 +3,9 @@
 require 'benchmark/ips'
 require 'redis_cluster_client'
 require 'testing_constants'
+require 'hiredis-client'
+require 'async/redis/cluster_client'
+require 'valkey'
 
 module IpsPipeline
   module_function
@@ -10,27 +13,70 @@ module IpsPipeline
   ATTEMPTS = 100
 
   def run
-    on_demand = make_client(:on_demand)
-    pooled = make_client(:pooled)
-    none = make_client(:none)
-    envoy = make_client_for_envoy
-    cluster_proxy = make_client_for_cluster_proxy
-    prepare(on_demand, pooled, none, envoy, cluster_proxy)
-    print_letter('pipelined')
-    bench(
-      ondemand: on_demand,
-      pooled: pooled,
-      none: none,
-      envoy: envoy,
-      cproxy: cluster_proxy
-    )
+    print "################################################################################\n"
+    print "# Pipeline\n"
+    print "################################################################################\n"
+    print "\n"
+
+    keys = Array.new(ATTEMPTS) { |i| "key#{i}" }
+    client = make_client(:none)
+
+    client.pipelined do |pi|
+      keys.each { |key| pi.call('set', key, key) }
+    end
+
+    clients = {
+      none: client,
+      pooled: make_client(:pooled),
+      ondemand: make_client(:on_demand),
+      envoy: make_client_for_envoy,
+      cproxy: make_client_for_cluster_proxy
+    }
+    valkey = make_valkey_client
+
+    Benchmark.ips do |x|
+      x.time = 5
+      x.warmup = 1
+
+      clients.each do |sbj, cli|
+        x.report(sbj) do
+          cli.pipelined do |pi|
+            keys.each { |key| pi.call('get', key) }
+          end
+        end
+      end
+
+      x.report('valkey') do
+        valkey.pipelined do |pi|
+          keys.each { |key| pi.get(key) }
+        end
+      end
+
+      x.compare!
+    end
+
+    Sync do |parent_task|
+      async = make_async_client
+
+      Benchmark.ips do |x|
+        x.time = 5
+        x.warmup = 1
+
+        x.report('async') do
+          async.pipeline(task: parent_task) do |context|
+            keys.each { |key| context.get(key) }
+            context.collect
+          end
+        end
+
+        x.compare!
+      end
+    end
   end
 
   def make_client(model)
     ::RedisClient.cluster(
       nodes: TEST_NODE_URIS,
-      replica: true,
-      replica_affinity: :random,
       fixed_hostname: TEST_FIXED_HOSTNAME,
       concurrency: { model: model },
       **TEST_GENERIC_OPTIONS
@@ -49,39 +95,71 @@ module IpsPipeline
     ).new_client
   end
 
-  def print_letter(title)
-    print "################################################################################\n"
-    print "# #{title}\n"
-    print "################################################################################\n"
-    print "\n"
+  def make_async_client
+    endpoints = TEST_NODE_URIS.map { |e| ::Async::Redis::Endpoint.parse(e) }
+    ::Async::Redis::ClusterClient.new(endpoints)
   end
 
-  def prepare(*clients)
-    clients.each do |client|
-      client.pipelined do |pi|
-        ATTEMPTS.times do |i|
-          pi.call('set', "key#{i}", "val#{i}")
+  def make_valkey_client
+    ::Valkey.new(
+      nodes: [{ host: TEST_REDIS_HOST, port: TEST_REDIS_PORT }],
+      timeout: TEST_TIMEOUT_SEC,
+      cluster_mode: true,
+      protocol: 3
+    )
+  end
+end
+
+module Async
+  module Redis
+    class ClusterClient
+      class DummyContext
+        def initialize(cluster, task: ::Async::Task.current)
+          @cluster = cluster
+          @parent_task = task
+          @clients = {}
+          @keys = {}
+          @indices = {}
+          @idx = 0
         end
-      end
-    end
-  end
 
-  def bench(**kwargs)
-    Benchmark.ips do |x|
-      x.time = 5
-      x.warmup = 1
+        def get(key)
+          slot = @cluster.slot_for(key)
+          client = @cluster.client_for(slot)
+          id = client.endpoint.to_s
+          @clients[id] ||= client
+          keys = (@keys[id] ||= [])
+          keys << key
+          indices = (@indices[id] ||= [])
+          indices << @idx
+          @idx += 1
+        end
 
-      kwargs.each do |key, client|
-        x.report("pipelined: #{key}") do
-          client.pipelined do |pi|
-            ATTEMPTS.times do |i|
-              pi.call('get', "key#{i}")
+        def collect
+          tasks = @clients.to_h do |id, client|
+            task = @parent_task.async do |_child_task|
+              client.pipeline do |context|
+                @keys.fetch(id).each { |key| context.get(key) }
+                context.collect
+              end
             end
+
+            [id, task]
+          end
+
+          tasks.each_with_object(Array.new(@idx)) do |(id, task), acc|
+            indices = @indices.fetch(id)
+            task.wait.each_with_index { |r, i| acc[indices[i]] = r }
           end
         end
       end
 
-      x.compare!
+      unless method_defined? :pipeline
+        def pipeline(task: ::Async::Task.current)
+          ctx = DummyContext.new(self, task: task)
+          yield(ctx)
+        end
+      end
     end
   end
 end

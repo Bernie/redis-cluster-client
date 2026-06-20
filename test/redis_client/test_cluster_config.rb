@@ -12,6 +12,24 @@ class RedisClient
       assert_equal(want, got)
     end
 
+    def test_inspect_redacts_credentials
+      url_config = ::RedisClient::ClusterConfig.new(nodes: ['redis://alice:s3cret@127.0.0.1:6379'])
+      url_inspect = url_config.inspect
+      refute_includes(url_inspect, 'alice', 'username from URL must not appear in inspect')
+      refute_includes(url_inspect, 's3cret', 'password from URL must not appear in inspect')
+      assert_includes(url_inspect, '[FILTERED]', 'inspect must contain redaction placeholder')
+      assert_equal(2, url_inspect.scan('[FILTERED]').size, 'both username and password must be redacted')
+
+      hash_config = ::RedisClient::ClusterConfig.new(
+        nodes: [{ host: 'h', port: 6379, username: 'u', password: 'p' }]
+      )
+      hash_inspect = hash_config.inspect
+      refute_match(/(?<![A-Za-z])u(?![A-Za-z])/, hash_inspect, 'username from hash must not appear in inspect')
+      refute_match(/(?<![A-Za-z])p(?![A-Za-z])/, hash_inspect, 'password from hash must not appear in inspect')
+      assert_includes(hash_inspect, '[FILTERED]', 'inspect must contain redaction placeholder')
+      assert_equal(2, hash_inspect.scan('[FILTERED]').size, 'both username and password must be redacted')
+    end
+
     def test_new_pool
       assert_instance_of(
         ::RedisClient::Cluster,
@@ -61,10 +79,16 @@ class RedisClient
           }
         },
         {
-          config: ::RedisClient::ClusterConfig.new(nodes: ['redis://1.2.3.4:1234', 'rediss://5.6.7.8:5678']),
+          config: ::RedisClient::ClusterConfig.new(db: 1),
           want: {
-            '1.2.3.4:1234' => { host: '1.2.3.4', port: 1234, command_builder: ::RedisClient::Cluster::NoopCommandBuilder },
-            '5.6.7.8:5678' => { host: '5.6.7.8', port: 5678, ssl: true, command_builder: ::RedisClient::Cluster::NoopCommandBuilder }
+            '127.0.0.1:6379' => { host: '127.0.0.1', port: 6379, db: 1, command_builder: ::RedisClient::Cluster::NoopCommandBuilder }
+          }
+        },
+        {
+          config: ::RedisClient::ClusterConfig.new(nodes: ['redis://1.2.3.4:1234/0', 'rediss://5.6.7.8:5678/1']),
+          want: {
+            '1.2.3.4:1234' => { host: '1.2.3.4', port: 1234, db: 0, command_builder: ::RedisClient::Cluster::NoopCommandBuilder },
+            '5.6.7.8:5678' => { host: '5.6.7.8', port: 5678, db: 1, ssl: true, command_builder: ::RedisClient::Cluster::NoopCommandBuilder }
           }
         },
         {
@@ -182,6 +206,13 @@ class RedisClient
           },
           want: { ssl: true, timeout: 1 }
         },
+        {
+          params: {
+            client_config: { db: 1 },
+            node_configs: [{ db: 2 }]
+          },
+          want: { db: 2 }
+        },
         { params: { client_config: {}, node_configs: [], keys: [] }, want: {} }
       ].each_with_index do |c, idx|
         msg = "Case: #{idx}"
@@ -192,7 +223,7 @@ class RedisClient
 
     def test_client_config_for_node
       config = ::RedisClient::ClusterConfig.new(
-        nodes: ['redis://username:password@1.2.3.4:1234', 'rediss://5.6.7.8:5678'],
+        nodes: ['rediss://username:password@1.2.3.4:1234/0', 'redis://5.6.7.8:5678/1'],
         custom: { foo: 'bar' }
       )
       want = {
@@ -200,6 +231,8 @@ class RedisClient
         port: 9999,
         username: 'username',
         password: 'password',
+        ssl: true,
+        db: 0,
         custom: { foo: 'bar' },
         command_builder: ::RedisClient::Cluster::NoopCommandBuilder
       }

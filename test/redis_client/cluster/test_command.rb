@@ -45,6 +45,27 @@ class RedisClient
         assert_equal(TEST_TIMEOUT_SEC, nodes.first.read_timeout)
       end
 
+      def test_load_restores_read_timeout_when_call_raises
+        fake_node_class = Struct.new(:read_timeout, :timeout_writes) do
+          def call(*)
+            raise ::RedisClient::ConnectionError, 'boom'
+          end
+        end
+
+        fake_node = fake_node_class.new(1.0, [])
+        fake_node.define_singleton_method(:read_timeout=) do |value|
+          timeout_writes << value
+          super(value)
+        end
+
+        assert_raises(::RedisClient::Cluster::InitialSetupError) do
+          ::RedisClient::Cluster::Command.load([fake_node], slow_command_timeout: 5.0)
+        end
+
+        assert_equal([5.0, 1.0], fake_node.timeout_writes)
+        assert_in_delta(1.0, fake_node.read_timeout)
+      end
+
       def test_parse_command_reply
         [
           {
@@ -90,11 +111,15 @@ class RedisClient
           { command: %w[memory usage key], want: 'key' },
           { command: %w[xread count 2 streams mystream writers 0-0 0-0], want: 'mystream' },
           { command: %w[xreadgroup group group consumer streams key id], want: 'key' },
-          { command: %w[unknown foo bar], want: '' }
+          { command: %w[unknown foo bar], want: nil }
         ].each_with_index do |c, idx|
           msg = "Case: #{idx}"
-          got = cmd.extract_first_key(c[:command])
-          assert_equal(c[:want], got, msg)
+          got = cmd.get_spec(c[:command].first)&.extract_first_key(c[:command])
+          if c[:want].nil?
+            assert_nil(got, msg)
+          else
+            assert_equal(c[:want], got, msg)
+          end
         end
       end
 
@@ -109,7 +134,7 @@ class RedisClient
           { command: [], want: nil }
         ].each_with_index do |c, idx|
           msg = "Case: #{idx}"
-          got = cmd.should_send_to_primary?(c[:command])
+          got = cmd.get_spec(c[:command].first)&.should_send_to_primary?
           c[:want].nil? ? assert_nil(got, msg) : assert_equal(c[:want], got, msg)
         end
       end
@@ -125,7 +150,7 @@ class RedisClient
           { command: [], want: nil }
         ].each_with_index do |c, idx|
           msg = "Case: #{idx}"
-          got = cmd.should_send_to_replica?(c[:command])
+          got = cmd.get_spec(c[:command].first)&.should_send_to_replica?
           c[:want].nil? ? assert_nil(got, msg) : assert_equal(c[:want], got, msg)
         end
       end
