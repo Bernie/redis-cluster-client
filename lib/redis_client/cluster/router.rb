@@ -17,7 +17,6 @@ class RedisClient
     class Router
       ZERO_CURSOR_FOR_SCAN = '0'
       TSF = ->(f, x) { f.nil? ? x : f.call(x) }.curry
-      Ractor.make_shareable(TSF) if Object.const_defined?(:Ractor, false) && Ractor.respond_to?(:make_shareable)
       DEDICATED_ACTIONS = lambda do # rubocop:disable Metrics/BlockLength
         action = Struct.new('RedisCommandRoutingAction', :method_name, :reply_transformer, keyword_init: true)
         pick_first = ->(reply) { reply.first } # rubocop:disable Style/SymbolProc
@@ -59,6 +58,7 @@ class RedisClient
           'bgsave' => all_node_first_action,
           'quit' => all_node_first_action,
           'save' => all_node_first_action,
+          'select' => all_node_first_action,
           'flushall' => primary_first_action,
           'flushdb' => primary_first_action,
           'readonly' => not_supported_action,
@@ -84,7 +84,7 @@ class RedisClient
         @pool = pool
         @client_kwargs = kwargs
         @node = ::RedisClient::Cluster::Node.new(concurrent_worker, config: config, pool: pool, **kwargs)
-        @node.reload!
+        @node.try_reload!
         @command = ::RedisClient::Cluster::Command.load(@node.replica_clients.shuffle, slow_command_timeout: config.slow_command_timeout)
         @command_builder = @config.command_builder
       rescue ::RedisClient::Cluster::InitialSetupError => e
@@ -93,9 +93,8 @@ class RedisClient
       end
 
       def send_command(method, command, *args, &block) # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-        return assign_node_and_send_command(method, command, args, &block) unless DEDICATED_ACTIONS.key?(command.first)
-
         action = DEDICATED_ACTIONS[command.first]
+        return assign_node_and_send_command(method, command, args, &block) if action.nil?
         return send(action.method_name, method, command, args, &block) if action.reply_transformer.nil?
 
         reply = send(action.method_name, method, command, args)
@@ -167,8 +166,8 @@ class RedisClient
       rescue ::RedisClient::ConnectionError => e
         raise unless ::RedisClient::Cluster::ErrorIdentification.client_owns_error?(e, node)
 
-        retry_count -= 1
         renew_cluster_state
+        retry_count -= 1
 
         if retry_count >= 0
           # Find the node to use for this command - if this fails for some reason, though, re-use
@@ -180,7 +179,6 @@ class RedisClient
           retry
         end
 
-        retry if retry_count >= 0
         raise
       end
 
@@ -248,23 +246,27 @@ class RedisClient
       end
 
       def find_node_key(command, seed: nil)
-        key = @command.extract_first_key(command)
-        find_node_key_by_key(key, seed: seed, primary: @command.should_send_to_primary?(command))
+        cmd_spec = @command.get_spec(command.first)
+        find_node_key_by_key(
+          cmd_spec&.extract_first_key(command),
+          seed: seed,
+          primary: cmd_spec&.should_send_to_primary?
+        )
       end
 
       def find_primary_node_key(command)
-        key = @command.extract_first_key(command)
-        return nil unless key&.size&.> 0
+        key = @command.get_spec(command.first)&.extract_first_key(command)
+        return unless key&.size&.> 0
 
         find_node_key_by_key(key, primary: true)
       end
 
       def find_slot(command)
-        find_slot_by_key(@command.extract_first_key(command))
+        find_slot_by_key(@command.get_spec(command.first)&.extract_first_key(command))
       end
 
       def find_slot_by_key(key)
-        return if key.empty?
+        return if key.nil? || key.empty?
 
         ::RedisClient::Cluster::KeySlotConverter.convert(key)
       end
@@ -294,7 +296,7 @@ class RedisClient
       end
 
       def renew_cluster_state
-        @node.reload!
+        @node.try_reload!
       rescue ::RedisClient::Cluster::InitialSetupError
         # ignore
       end
@@ -340,8 +342,8 @@ class RedisClient
         raise if retry_count <= 0
         raise if e.errors.values.none? { |err| err.message.include?('WAIT cannot be used with replica instances') }
 
-        retry_count -= 1
         renew_cluster_state
+        retry_count -= 1
         retry
       end
 
@@ -382,35 +384,23 @@ class RedisClient
       end
 
       def send_cluster_command(method, command, args, &block) # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-        if command[1].casecmp('addslots').zero?
-          fail_not_supported_command(method, command, args, &block)
-        elsif command[1].casecmp('delslots').zero?
-          fail_not_supported_command(method, command, args, &block)
-        elsif command[1].casecmp('failover').zero?
-          fail_not_supported_command(method, command, args, &block)
-        elsif command[1].casecmp('forget').zero?
-          fail_not_supported_command(method, command, args, &block)
-        elsif command[1].casecmp('meet').zero?
-          fail_not_supported_command(method, command, args, &block)
-        elsif command[1].casecmp('replicate').zero?
-          fail_not_supported_command(method, command, args, &block)
-        elsif command[1].casecmp('reset').zero?
-          fail_not_supported_command(method, command, args, &block)
-        elsif command[1].casecmp('set-config-epoch').zero?
-          fail_not_supported_command(method, command, args, &block)
-        elsif command[1].casecmp('setslot').zero?
-          fail_not_supported_command(method, command, args, &block)
+        if command[1].casecmp('keyslot').zero? ||
+           command[1].casecmp('info').zero? ||
+           command[1].casecmp('nodes').zero? ||
+           command[1].casecmp('slots').zero? ||
+           command[1].casecmp('shards').zero? ||
+           command[1].casecmp('count-failure-reports').zero? ||
+           command[1].casecmp('slaves').zero?
+          assign_node(command).public_send(method, *args, command, &block)
         elsif command[1].casecmp('saveconfig').zero?
           @node.call_all(method, command, args).first.then(&TSF.call(block))
-        elsif command[1].casecmp('getkeysinslot').zero?
-          raise ArgumentError, command.join(' ') if command.size != 4
-
+        elsif command[1].casecmp('countkeysinslot').zero? || command[1].casecmp('getkeysinslot').zero?
           handle_node_reload_error do
-            node_key = @node.find_node_key_of_replica(command[2])
+            node_key = @node.find_node_key_of_replica(command[2]) || @node.any_replica_node_key
             @node.find_by(node_key).public_send(method, *args, command, &block)
           end
         else
-          assign_node(command).public_send(method, *args, command, &block)
+          fail_not_supported_command(method, command, args, &block)
         end
       end
 
@@ -464,7 +454,7 @@ class RedisClient
       end
 
       def send_multiple_keys_command(method, command, args, &block) # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-        # This implementation is prioritized performance rather than readability or so.
+        # This implementation prioritizes performance over readability.
         cmd = command.first
         if cmd.casecmp('mget').zero?
           single_key_cmd = 'get'
@@ -481,8 +471,13 @@ class RedisClient
 
         return assign_node_and_send_command(method, command, args, &block) if command.size <= keys_step + 1 || ::RedisClient::Cluster::KeySlotConverter.hash_tag_included?(command[1])
 
-        seed = @config.use_replica? && @config.replica_affinity == :random ? nil : Random.new_seed
-        pipeline = ::RedisClient::Cluster::Pipeline.new(self, @command_builder, @concurrent_worker, exception: true, seed: seed)
+        pipeline = ::RedisClient::Cluster::Pipeline.new(
+          self,
+          @command_builder,
+          @concurrent_worker,
+          exception: true,
+          seed: Random.new_seed
+        )
 
         single_command = Array.new(keys_step + 1)
         single_command[0] = single_key_cmd
@@ -514,8 +509,8 @@ class RedisClient
       rescue ::RedisClient::Cluster::Node::ReloadNeeded
         raise ::RedisClient::Cluster::NodeMightBeDown.new.with_config(@config) if retry_count <= 0
 
-        retry_count -= 1
         renew_cluster_state
+        retry_count -= 1
         retry
       end
     end
